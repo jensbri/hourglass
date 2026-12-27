@@ -19,9 +19,10 @@
 html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--bg); color: var(--ink);
   font: 400 17px/1.3 -apple-system, system-ui, sans-serif; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 #glass { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; transition: opacity .3s; }
-#time { position: fixed; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom) + 5vh); text-align: center; pointer-events: none;
-  font-size: 19px; font-weight: 300; letter-spacing: .08em; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity .8s; }
-#time.on { opacity: .6; }
+#time { position: fixed; right: calc(env(safe-area-inset-right) + 26px); bottom: calc(env(safe-area-inset-bottom) + 20px); pointer-events: none;
+  font: 300 20px/1 "Gill Sans", "Gill Sans Nova", "Gill Sans MT", Lato, sans-serif; opacity: .6; }
+#time i { display: inline-block; width: .54em; text-align: center; font-style: normal; }   /* fixed-width digits: no jitter */
+#time i.c { width: .28em; }
 dialog { position: fixed; inset: auto 0 0; width: 100%; max-width: 440px; margin: 0 auto; border: 0; padding: 20px 24px calc(env(safe-area-inset-bottom) + 20px);
   background: #1a1816; color: var(--ink); border-radius: 24px 24px 0 0; }
 dialog::backdrop { background: rgba(0,0,0,.45); }
@@ -214,9 +215,9 @@ try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.duration > 0) 
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(t)); } catch {} };
 const left = () => t.state === 'running' ? clamp(t.end - Date.now(), 0, t.duration) : t.left;
 
-function start() { t.end = Date.now() + t.left; t.state = 'running'; save(); keepAwake(); peek(); }
-function pause() { t.left = left(); t.state = 'paused'; save(); keepAwake(); peek(); }
-function finish() { t.left = 0; t.state = 'done'; save(); keepAwake(); chime(); peek(); }
+function start() { t.end = Date.now() + t.left; t.state = 'running'; save(); keepAwake(); }
+function pause() { t.left = left(); t.state = 'paused'; save(); keepAwake(); }
+function finish() { t.left = 0; t.state = 'done'; save(); keepAwake(); chime(); }
 function tap() {
   if (turning !== null) return;
   if (t.state === 'running') pause();
@@ -236,7 +237,7 @@ async function keepAwake() {
     } else if (!want() && lock) { const l = lock; lock = null; await l.release(); }
   } catch {}
 }
-document.addEventListener('visibilitychange', () => { keepAwake(); if (!document.hidden) { audio?.resume(); peek(); } });
+document.addEventListener('visibilitychange', () => { keepAwake(); if (!document.hidden) { audio?.resume(); } });
 
 /* ---------- a soft bell ---------- */
 let audio;
@@ -278,17 +279,16 @@ $('set').onclick = () => {
   const ms = Math.max(1, value($('hours')) * 60 + value($('mins'))) * 60e3;
   picker.close(); canvas.style.opacity = 0;
   t = { duration: ms, state: 'ready', left: ms, end: 0 }; save(); keepAwake();
-  setTimeout(() => { shown = 1; canvas.style.opacity = 1; peek(); }, 300);
+  setTimeout(() => { shown = 1; canvas.style.opacity = 1; }, 300);
 };
 
-/* ---------- readout: visible at rest, fades while running ---------- */
-let peekUntil = 0;
-function peek() { peekUntil = performance.now() + 2500; }
+/* ---------- readout ---------- */
+let text;
 function readout() {
   const s = Math.ceil(left() / 1000), h = Math.floor(s / 3600), pad = n => String(n).padStart(2, '0');
-  const text = (h ? h + ':' + pad(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + pad(s % 60);
-  if (label.textContent !== text) label.textContent = text;
-  label.classList.toggle('on', turning === null && (t.state !== 'running' || performance.now() < peekUntil));
+  const now = (h ? h + ':' + pad(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + pad(s % 60);
+  if (now === text) return;
+  text = now; label.innerHTML = [...now].map(c => c === ':' ? '<i class="c">:</i>' : `<i>${c}</i>`).join('');
 }
 
 /* ---------- sand volume: solve the surface height for the volume that is really there ---------- */
@@ -368,7 +368,7 @@ function frame(now) {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   dirty = false;
 }
-keepAwake(); peek(); requestAnimationFrame(frame);
+keepAwake(); requestAnimationFrame(frame);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 </script>
 </body>
