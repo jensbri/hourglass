@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hourglass</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="A quiet hourglass timer.">
+<meta name="theme-color" content="#0d0c0b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Hourglass">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<style>
+:root { color-scheme: dark; --ink: #e9dfcf; --bg: #0d0c0b; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--bg); color: var(--ink);
+  font: 400 17px/1.3 -apple-system, system-ui, sans-serif; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#glass { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; transition: opacity .3s; }
+#time { position: fixed; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom) + 5vh); text-align: center; pointer-events: none;
+  font-size: 19px; font-weight: 300; letter-spacing: .08em; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity .8s; }
+#time.on { opacity: .6; }
+dialog { position: fixed; inset: auto 0 0; width: 100%; max-width: 440px; margin: 0 auto; border: 0; padding: 20px 24px calc(env(safe-area-inset-bottom) + 20px);
+  background: #1a1816; color: var(--ink); border-radius: 24px 24px 0 0; }
+dialog::backdrop { background: rgba(0,0,0,.45); }
+.wheels { position: relative; display: flex; justify-content: center; gap: 12px; }
+.wheels::before { content: ""; position: absolute; inset: 80px 0; border-radius: 10px; background: rgba(233,223,207,.08); }
+.col { position: relative; display: flex; align-items: center; gap: 8px; }
+.wheel { height: 200px; width: 64px; overflow-y: scroll; scroll-snap-type: y mandatory; scrollbar-width: none; overscroll-behavior: contain; outline: none;
+  -webkit-mask: linear-gradient(transparent, #000 45%, #000 55%, transparent); mask: linear-gradient(transparent, #000 45%, #000 55%, transparent); }
+.wheel::-webkit-scrollbar { display: none; }
+.wheel::before, .wheel::after { content: ""; display: block; height: 80px; }
+.wheel div { height: 40px; line-height: 40px; text-align: right; padding-right: 8px; font-size: 25px; font-weight: 300; scroll-snap-align: center; font-variant-numeric: tabular-nums; }
+.col span { opacity: .6; }
+#set { display: block; width: 100%; height: 50px; margin-top: 16px; border: 0; border-radius: 14px; background: #d9b27c; color: #1a1206; font: inherit; font-weight: 600; }
+</style>
+</head>
+<body>
+<canvas id="glass" tabindex="0" role="button" aria-label="Hourglass. Tap to start or pause, triple tap to change the time."></canvas>
+<div id="time" role="timer"></div>
+<dialog id="picker" aria-label="Set time">
+  <div class="wheels">
+    <div class="col"><div class="wheel" id="hours" tabindex="0" aria-label="Hours"></div><span>h</span></div>
+    <div class="col"><div class="wheel" id="mins" tabindex="0" aria-label="Minutes"></div><span>min</span></div>
+  </div>
+  <button id="set">Set</button>
+</dialog>
+
+<script id="fs" type="x-shader">#version 300 es
+precision highp float;
+uniform vec2 res, center;
+uniform float unit, time, theta, flip, level, flow;
+uniform vec2 top_, bot;   // sand surface: x = height at axis, y = slope
+out vec4 frag;
+const float K = .17;      // camera looks slightly down
+
+float ramp(float a, float b, float x) { x = clamp((x - a) / (b - a), 0., 1.); return x * x * (3. - 2. * x); }
+float hash(vec3 p) { p = fract(p * vec3(.1031, .1030, .0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
+float noise(vec3 p) {
+  vec3 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+  vec2 e = vec2(0, 1);
+  return mix(mix(mix(hash(i), hash(i + e.yxx), f.x), mix(hash(i + e.xyx), hash(i + e.yyx), f.x), f.y),
+             mix(mix(hash(i + e.xxy), hash(i + e.yxy), f.x), mix(hash(i + e.xyy), hash(i + e.yyy), f.x), f.y), f.z);
+}
+float radius(float y) { float s = sin(1.5708 * pow(min(abs(y), 1.) / .72, .9)); return .045 + .455 * s * s; }
+float inner(float y) { return radius(y) - .02; }
+mat2 R;
+vec3 at(vec2 p, float z) { return vec3(R * vec2(p.x, p.y + K * z), z); }
+float surf(vec2 s, float rho) { return s.x + s.y * (sqrt(rho * rho + .0016) - .04); }
+bool sand(vec3 q) {
+  float rho = length(q.xz);
+  if (abs(q.y) > 1. || rho > inner(q.y)) return false;
+  if (flip > .5) return q.y < 0. && dot(q.xy, R * vec2(0, 1)) < level;
+  return q.y < (q.y > 0. ? surf(top_, rho) : surf(bot, rho));
+}
+float cap(vec3 q) {
+  vec2 d = vec2(length(q.xz) - .545, abs(abs(q.y) - 1.035) - .02);
+  return min(max(d.x, d.y), 0.) + length(max(d, 0.)) - .015;
+}
+const vec3 L = vec3(-.52, .62, .58);
+vec3 wood(vec3 q, vec3 n) {
+  float g = noise(vec3(q.x * 5., q.y * 9., q.z * 42.)), f = noise(vec3(q.x * 22., q.y * 50., q.z * 210.));
+  vec3 c = mix(vec3(.13, .062, .032), vec3(.30, .155, .08), g * .7 + f * .3);
+  float d = max(dot(n, L), 0.);
+  return c * (.18 + 1.25 * d) + vec3(1., .85, .7) * pow(max(dot(n, normalize(L + vec3(0, .1, 1))), 0.), 40.) * .16;
+}
+vec3 sandCol(vec3 q, vec3 n) {
+  float g = hash(floor(q * 340.)), h = hash(floor(q * 230.) + 7.);
+  vec3 c = mix(vec3(.70, .47, .25), vec3(.93, .72, .46), g);
+  c = mix(c, vec3(.36, .21, .11), step(.95, h) * .45) + step(.985, g) * .25;
+  c *= .92 + .16 * noise(q * 9.);
+  n = normalize(n + (vec3(g, h, hash(floor(q * 340.) + 3.)) - .5) * .34);
+  return c * (.13 + .98 * max(dot(n, L), 0.));
+}
+void main() {
+  vec2 p = (gl_FragCoord.xy - center) / unit;
+  float px = 1.2 / unit, c = cos(theta), s = sin(theta);
+  R = mat2(c, -s, s, c);
+
+  // room: faint glow behind, soft pool of light and contact shadow below
+  vec3 col = vec3(.050, .046, .043) + vec3(.085, .068, .052) * exp(-dot(p - vec2(-.1, .15), p - vec2(-.1, .15)) * .75);
+  vec2 f = (p - vec2(.04, -1.10)) / vec2(1., .2);
+  float still = 1. - ramp(0., .5, abs(sin(theta)));
+  col += vec3(.10, .074, .05) * exp(-dot(f, f) * 1.1) * step(p.y, 9.);
+  col *= 1. - .85 * still * exp(-pow(length(f - vec2(.05, 0)) / .62, 4.));
+
+  // wooden discs
+  vec3 vd = normalize(vec3(R * vec2(0, -K), -1.));
+  float z = .62, m = 1.; vec3 q; float capZ = -9., capA = 0.; vec3 capC = vec3(0);
+  for (int i = 0; i < 40; i++) {
+    q = at(p, z); float d = cap(q);
+    if (d < m) { m = d; capZ = z; }
+    if (d < .0008 || z < -.62) break;
+    z -= max(d * .96, .0008);
+  }
+  capA = 1. - ramp(0., px, m);
+  if (capA > 0.) {
+    q = at(p, capZ); vec2 e = vec2(.002, 0);
+    vec3 n = normalize(vec3(cap(q + e.xyy) - cap(q - e.xyy), cap(q + e.yxy) - cap(q - e.yxy), cap(q + e.yyx) - cap(q - e.yyx)));
+    float side = sign(q.y);
+    n.xy = n.xy * R;                                    // back to world space for lighting
+    capC = wood(q + side * 3., n);
+    float rr = length(q.xz);
+    if (abs(q.y) < 1.03) capC *= mix(.35, 1., ramp(.36, .56, rr));   // occlusion where glass meets wood
+  }
+  float behind = capA;
+
+  // glass
+  vec3 q0 = at(p, 0.);
+  float edge = radius(q0.y) - abs(q0.x);
+  float slope = (radius(q0.y + .004) - radius(q0.y - .004)) / .008;
+  edge /= sqrt(1. + slope * slope);
+  float ga = abs(q0.y) < 1.06 ? ramp(-px * .5, px * .5, edge) : 0.;
+  float zf = sqrt(max(radius(q0.y) * radius(q0.y) - q0.x * q0.x, 0.));
+  for (int i = 0; i < 4; i++) { q = at(p, zf); float r = radius(q.y); zf = mix(zf, sqrt(max(r * r - q.x * q.x, 0.)), .8); }
+  q = at(p, zf);
+  if (abs(q.y) > 1.02) ga = 0.;
+
+  col = mix(col, capC, behind);
+  if (ga > 0.) {
+    vec3 body = col * vec3(.93, .95, .95);
+    // sand
+    float z0 = zf, z1 = -zf - .06, dz = (z0 - z1) / 56., zh = 9.; float a = z0; 
+    a -= dz * .02;
+    if (sand(at(p, a - .021))) zh = a - .021;
+    else for (int i = 0; i < 56; i++) {
+      float b = a - dz;
+      if (sand(at(p, b))) { for (int j = 0; j < 7; j++) { float mid = .5 * (a + b); if (sand(at(p, mid))) b = mid; else a = mid; } zh = b; break; }
+      a = b;
+    }
+    if (zh < 8.) {
+      vec3 h = at(p, zh); float rho = length(h.xz), wall = inner(h.y) - rho;
+      float sr = (inner(h.y + .004) - inner(h.y - .004)) / .008;
+      vec3 nw = normalize(vec3(h.x, -sr * rho, h.z));
+      float sl = h.y > 0. ? top_.y : bot.y;
+      vec3 ns = flip > .5 ? vec3(R * vec2(0, 1), 0) : normalize(vec3(-sl * h.x / max(rho, .03), 1., -sl * h.z / max(rho, .03)));
+      float onWall = 1. - ramp(.006, .016, wall);
+      vec3 n = normalize(mix(ns, nw, onWall));
+      n.xy = n.xy * R;
+      vec3 sc = sandCol(h, n);
+      if (flip < .5 && h.y > 0.) sc *= mix(1., .72, (1. - onWall) * ramp(.3, .0, rho) * min(top_.y * 2., 1.));
+      body = sc;
+    }
+    // falling stream, in the plane of the axis
+    if (flow > 0. && flip < .5 && (zh < 0. || zh > 8.)) {
+      float land = surf(bot, 0.);
+      land = max(land, -1.);
+      if (q0.y < .03 && q0.y > land) {
+        float fall = max(-q0.y, 0.), v = sqrt(fall + .02);
+        float w = .0125 - .005 * ramp(0., .5, fall);
+        float g = hash(vec3(floor(p.x * 260.), floor(q0.y * 130. / (1. + v) + time * 34.), 1.));
+        float core = ramp(w, w * .35, abs(q0.x + (g - .5) * .004));
+        float a = core * mix(.95, .55 + .45 * g, ramp(0., .4, fall));
+        float t = floor(time * 24.);                     // a few grains bouncing where it lands
+        float up = (q0.y - land) / .05;
+        float spl = step(.955, hash(vec3(floor(p * 190.), t))) * step(up, 1.) * ramp(.07 , .0, abs(q0.x) + up * .02);
+        body = mix(body, mix(vec3(.62, .42, .23), vec3(.98, .78, .52), g), max(a, spl * .8) * flow);
+      }
+    }
+    // surface of the glass: rim, softbox window, thin right strip, back wall glint
+    float r = radius(q.y), sr = (radius(q.y + .004) - radius(q.y - .004)) / .008;
+    vec3 n = normalize(vec3(q.x, -sr * r, max(q.z, .0)));
+    n.xy = n.xy * R;
+    float fr = pow(1. - clamp(n.z, 0., 1.), 3.);
+    vec3 rf = reflect(vec3(0, -K, -1), n);
+    body = mix(body, body * .45, ramp(.030, .008, edge));
+    body += vec3(.62, .66, .70) * fr * (.10 + .34 * ramp(-.6, .9, -rf.x) + .16 * ramp(.4, 1., rf.x));
+    float win = ramp(.50, .56, -rf.x) * ramp(.86, .80, -rf.x) * ramp(-.12, .0, rf.y) * ramp(.62, .5, rf.y);
+    win *= 1. - .75 * ramp(.012, .004, abs(rf.y - .22));
+    body += vec3(1., .96, .90) * win * .34;
+    float strip = ramp(.80, .86, rf.x) * ramp(.95, .90, rf.x) * ramp(-.35, -.1, rf.y) * ramp(.6, .3, rf.y);
+    body += vec3(.8, .9, 1.) * strip * .16;
+    body += vec3(.8, .85, .9) * ramp(px * 2.2, 0., abs(edge - .022)) * .07;
+    col = mix(col, body, ga * (1. - capA * step(zf, capZ)));
+  }
+  col = 1. - exp(-col * 1.55);
+  col = pow(col, vec3(.88));
+  col += (hash(vec3(gl_FragCoord.xy, 1.)) - .5) / 200.;
+  frag = vec4(col, 1);
+}
+</script>
+<script type="module">
+const $ = id => document.getElementById(id);
+const canvas = $('glass'), label = $('time'), picker = $('picker');
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const smooth = (a, b, x) => { x = clamp((x - a) / (b - a)); return x * x * (3 - 2 * x); };
+
+/* ---------- timer: wall-clock based, so it survives being suspended or closed ---------- */
+const KEY = 'hourglass';
+let t = { duration: 3600e3, state: 'ready', left: 3600e3, end: 0 };   // ready | running | paused | done
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.duration > 0) t = s; } catch {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(t)); } catch {} };
+const left = () => t.state === 'running' ? clamp(t.end - Date.now(), 0, t.duration) : t.left;
+
+function start() { t.end = Date.now() + t.left; t.state = 'running'; save(); keepAwake(); peek(); }
+function pause() { t.left = left(); t.state = 'paused'; save(); keepAwake(); peek(); }
+function finish() { t.left = 0; t.state = 'done'; save(); keepAwake(); chime(); peek(); }
+function tap() {
+  if (turning !== null) return;
+  if (t.state === 'running') pause();
+  else if (t.state === 'done') turning = performance.now();
+  else start();
+}
+
+/* ---------- screen stays on while running ---------- */
+let lock = null;
+async function keepAwake() {
+  const want = () => t.state === 'running' && document.visibilityState === 'visible';
+  try {
+    if (want() && !lock) {
+      const l = await navigator.wakeLock.request('screen');
+      if (!want() || lock) return l.release();
+      lock = l; l.addEventListener('release', () => { if (lock === l) lock = null; });
+    } else if (!want() && lock) { const l = lock; lock = null; await l.release(); }
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => { keepAwake(); if (!document.hidden) { audio?.resume(); peek(); } });
+
+/* ---------- a soft bell ---------- */
+let audio;
+function unlockAudio() { audio ??= new (window.AudioContext || window.webkitAudioContext)(); if (audio.state !== 'running') audio.resume(); }
+function chime() {
+  if (audio?.state !== 'running') return;
+  for (let k = 0; k < 3; k++) for (const [ratio, vol, len] of [[1, .22, 3.2], [2.76, .09, 1.8], [5.4, .04, .9]]) {
+    const at = audio.currentTime + k * 1.6, o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = 528 * ratio;
+    g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(vol, at + .008); g.gain.exponentialRampToValueAtTime(1e-4, at + len);
+    o.connect(g).connect(audio.destination); o.start(at); o.stop(at + len);
+  }
+}
+
+/* ---------- taps: one = start/pause, three = change time ---------- */
+let taps = 0, tapTimer;
+canvas.addEventListener('click', () => {
+  unlockAudio(); clearTimeout(tapTimer);
+  if (++taps >= 3) { taps = 0; openPicker(); return; }
+  tapTimer = setTimeout(() => { if (taps === 1) tap(); taps = 0; }, 320);
+});
+canvas.addEventListener('keydown', e => {
+  if (e.key === ' ') { e.preventDefault(); unlockAudio(); tap(); }
+  if (e.key === 'Enter') openPicker();
+});
+
+/* ---------- time picker ---------- */
+const fill = (el, n) => { for (let i = 0; i < n; i++) el.append(Object.assign(document.createElement('div'), { textContent: i })); };
+fill($('hours'), 13); fill($('mins'), 60);
+const value = el => Math.round(el.scrollTop / 40);
+function openPicker() {
+  if (turning !== null) return;
+  picker.showModal();
+  const m = Math.round(t.duration / 60e3);
+  $('hours').scrollTop = Math.floor(m / 60) * 40; $('mins').scrollTop = m % 60 * 40;
+}
+picker.addEventListener('click', e => { if (e.target === picker && e.clientY < picker.getBoundingClientRect().top) picker.close(); });
+$('set').onclick = () => {
+  const ms = Math.max(1, value($('hours')) * 60 + value($('mins'))) * 60e3;
+  picker.close(); canvas.style.opacity = 0;
+  t = { duration: ms, state: 'ready', left: ms, end: 0 }; save(); keepAwake();
+  setTimeout(() => { shown = 1; canvas.style.opacity = 1; peek(); }, 300);
+};
+
+/* ---------- readout: visible at rest, fades while running ---------- */
+let peekUntil = 0;
+function peek() { peekUntil = performance.now() + 2500; }
+function readout() {
+  const s = Math.ceil(left() / 1000), h = Math.floor(s / 3600), pad = n => String(n).padStart(2, '0');
+  const text = (h ? h + ':' + pad(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + pad(s % 60);
+  if (label.textContent !== text) label.textContent = text;
+  label.classList.toggle('on', turning === null && (t.state !== 'running' || performance.now() < peekUntil));
+}
+
+/* ---------- sand volume: solve the surface height for the volume that is really there ---------- */
+const FILL = .6, REPOSE = .55;
+const inner = y => { const s = Math.sin(1.5708 * (Math.min(Math.abs(y), 1) / .72) ** .9); return .025 + .455 * s * s; };
+const NY = 120, NR = 48, cells = []; let total = 0;
+for (let j = 0; j < NY; j++) { const y = (j + .5) / NY, r = inner(y);
+  for (let i = 0; i < NR; i++) { const rho = (i + .5) / NR * r, w = rho * r / NR; cells.push([y, Math.sqrt(rho * rho + .0016) - .04, w]); total += w; } }
+const mirrored = cells.map(([y, rho, w]) => [-y, rho, w]);
+function height(chamber, fraction, slope) {      // fraction of all the sand -> surface height at the axis
+  let lo = -1.6, hi = 1.6; const want = fraction * FILL * total;
+  for (let k = 0; k < 24; k++) {
+    const c = (lo + hi) / 2; let v = 0;
+    for (const [y, rho, w] of chamber) v += w * clamp((c + slope * rho - y) * NY + .5);
+    if (v < want) lo = c; else hi = c;
+  }
+  return (lo + hi) / 2;
+}
+const pts = []; { let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  while (pts.length < 4000) { const x = rnd() - .5, y = -rnd(), z = rnd() - .5; if (Math.hypot(x, z) < inner(y)) pts.push([x, y]); } }
+function tiltedLevel(a) { const d = pts.map(([x, y]) => x * Math.sin(a) + y * Math.cos(a)).sort((a, b) => a - b); return d[Math.floor(FILL * d.length)]; }
+
+/* ---------- drawing ---------- */
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'low-power' });
+let U;
+function setup() {
+  const prog = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, '#version 300 es\nvoid main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.;gl_Position=vec4(p,0,1);}'], [gl.FRAGMENT_SHADER, $('fs').textContent.trim()]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+    gl.attachShader(prog, s);
+  }
+  gl.linkProgram(prog); gl.useProgram(prog);
+  U = Object.fromEntries(['res', 'center', 'unit', 'time', 'theta', 'flip', 'level', 'flow', 'top_', 'bot'].map(n => [n, gl.getUniformLocation(prog, n)]));
+}
+setup();
+canvas.addEventListener('webglcontextlost', e => e.preventDefault());
+canvas.addEventListener('webglcontextrestored', () => { setup(); dirty = true; });
+
+let turning = null, shown = left() / t.duration, flow = 0, last = 0, dirty = true, cacheKey, cache;
+new ResizeObserver(() => {
+  const d = Math.min(devicePixelRatio || 1, 2.5);
+  canvas.width = Math.round(canvas.clientWidth * d); canvas.height = Math.round(canvas.clientHeight * d); dirty = true;
+}).observe(canvas);
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (now - last < 31) return;                       // ~30 fps is plenty, and kind to the battery
+  const dt = Math.min(now - last, 100); last = now;
+  if (t.state === 'running' && left() <= 0) finish();
+  readout();
+
+  let theta = 0, flip = 0, level = 0, settle = 1, zoom = 1;
+  if (turning !== null) {
+    const p = (now - turning) / 1000;
+    settle = 1 - smooth(0, .3, p);
+    if (p > .3) { flip = 1; theta = smooth(.3, 1.7, p) * Math.PI; level = tiltedLevel(theta); zoom = 1 - .4 * Math.sin(theta); }
+    if (p >= 1.7) { turning = null; theta = flip = 0; zoom = 1; t.left = t.duration; shown = 1; start(); }
+    dirty = true;
+  }
+  if (canvas.style.opacity !== '0') shown = left() / t.duration;
+  const target = t.state === 'running' && turning === null ? 1 : 0;
+  if (flow !== target) { flow = clamp(flow + (target ? dt : -dt) / 180); dirty = true; }
+  if (!dirty && !flow && cacheKey === shown + '|' + settle) return;   // nothing moves: draw nothing
+
+  const key = shown + '|' + settle;
+  if (key !== cacheKey) {
+    const st = REPOSE * smooth(0, .1, 1 - shown);
+    cache = [shown > 0 ? height(cells, shown, st) : -2, st, shown < 1 ? height(mirrored, 1 - shown, -REPOSE * settle) : -2, -REPOSE * settle];
+    cacheKey = key;
+  }
+  const w = canvas.width, h = canvas.height, unit = Math.min(h / 3.35, w / 1.5) * zoom;
+  gl.viewport(0, 0, w, h);
+  gl.uniform2f(U.res, w, h); gl.uniform2f(U.center, w / 2, h * .515); gl.uniform1f(U.unit, unit);
+  gl.uniform1f(U.time, now / 1000 % 600); gl.uniform1f(U.theta, theta); gl.uniform1f(U.flip, flip); gl.uniform1f(U.level, level); gl.uniform1f(U.flow, flow);
+  gl.uniform2f(U.top_, cache[0], cache[1]); gl.uniform2f(U.bot, cache[2], cache[3]);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  dirty = false;
+}
+keepAwake(); peek(); requestAnimationFrame(frame);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
